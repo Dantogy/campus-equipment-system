@@ -12,7 +12,6 @@ import java.util.List;
 
 @Service
 public class LoanService {
-
     private final LoanRepository loanRepository;
     private final EquipmentService equipmentService;
     private final StudentService studentService;
@@ -20,7 +19,9 @@ public class LoanService {
     private static final int MAX_ACTIVE_LOANS = 2;
     private static final int LOAN_LENGTH_DAYS = 7;
 
-    public LoanService(LoanRepository loanRepository, EquipmentService equipmentService, StudentService studentService) {
+    public LoanService(LoanRepository loanRepository,
+                       EquipmentService equipmentService,
+                       StudentService studentService) {
         this.loanRepository = loanRepository;
         this.equipmentService = equipmentService;
         this.studentService = studentService;
@@ -31,16 +32,32 @@ public class LoanService {
     }
 
     @Transactional
-    public Loan createLoan(Long equipmentId, Long studentId) {
-        Equipment equipment = equipmentService.getEquipmentById(equipmentId);
+    public Loan createLoan(Long equipmentId, Long studentId, LocalDate startDate) {
+        Equipment equipment = null;
+        try {
+            equipment = equipmentService.getEquipmentById(equipmentId);
+        } catch (Exception e) {
+            // ignore, handled later
+        }
+
+        Student student = null;
+        try {
+            student = studentService.getStudentEntityById(studentId);
+
+        } catch (Exception e) {
+            // ignore, handled later
+        }
+
+        // If either is missing, just return null (controller decides response)
+        if (equipment == null || student == null) {
+            return null;
+        }
 
         if (!equipment.isAvailable()) {
             throw new IllegalStateException("Equipment is not available");
         }
 
-        Student student = studentService.getStudentById(studentId);
-
-        List<Loan> activeLoans = loanRepository.findByStudentAndStatus(Loan.LoanStatus.ACTIVE, student);
+        List<Loan> activeLoans = loanRepository.findByStudentAndStatus(student, Loan.LoanStatus.ACTIVE);
         if (activeLoans.size() >= MAX_ACTIVE_LOANS) {
             throw new IllegalStateException("Student has reached max active loans");
         }
@@ -48,8 +65,8 @@ public class LoanService {
         Loan loan = new Loan();
         loan.setEquipment(equipment);
         loan.setStudent(student);
-        loan.setStartDate(LocalDate.now());
-        loan.setDueDate(LocalDate.now().plusDays(LOAN_LENGTH_DAYS));
+        loan.setStartDate(startDate);
+        loan.setDueDate(startDate.plusDays(LOAN_LENGTH_DAYS));
         loan.setStatus(Loan.LoanStatus.ACTIVE);
 
         equipment.setAvailable(false);
@@ -58,8 +75,9 @@ public class LoanService {
         return loanRepository.save(loan);
     }
 
+
     @Transactional
-    public Loan returnLoan(Long loanId) {
+    public Loan returnLoan(Long loanId, LocalDate returnDate) {
         Loan loan = loanRepository.findById(loanId)
                 .orElseThrow(() -> new IllegalArgumentException("Loan not found"));
 
@@ -67,11 +85,15 @@ public class LoanService {
             throw new IllegalStateException("Loan is not active or overdue");
         }
 
-        loan.setReturnDate(LocalDate.now());
+        loan.setReturnDate(returnDate);
 
-        if (loan.getReturnDate().isAfter(loan.getDueDate())) {
+        if (returnDate.isAfter(loan.getDueDate())) {
+            long daysLate = java.time.temporal.ChronoUnit.DAYS.between(loan.getDueDate(), returnDate);
+            double penaltyAmount = daysLate * 50.0;
+            loan.setPenalty(penaltyAmount);
             loan.setStatus(Loan.LoanStatus.OVERDUE);
         } else {
+            loan.setPenalty(0.0);
             loan.setStatus(Loan.LoanStatus.RETURNED);
         }
 
@@ -81,4 +103,5 @@ public class LoanService {
 
         return loanRepository.save(loan);
     }
+
 }
